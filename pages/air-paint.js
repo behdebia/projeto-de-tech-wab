@@ -125,8 +125,8 @@ document.addEventListener("DOMContentLoaded", () => {
             },
             runningMode: "VIDEO",
             numHands: 1,
-            minHandDetectionConfidence: 0.5,
-            minTrackingConfidence: 0.4
+            minHandDetectionConfidence: 0.1,
+            minTrackingConfidence: 0.1
         });
 
         try {
