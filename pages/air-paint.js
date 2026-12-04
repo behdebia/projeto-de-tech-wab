@@ -129,11 +129,7 @@ document.addEventListener("DOMContentLoaded", () => {
             minTrackingConfidence: 0.1
         });
 
-        try {
-            return await criarLandmarker("GPU");
-        } catch (gpuError) {
-            return criarLandmarker("CPU");
-        }
+    return await criarLandmarker("CPU");
     };
 
     const stopExperience = () => {
