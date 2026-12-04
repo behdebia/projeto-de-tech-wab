@@ -115,7 +115,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         const filesetResolver = await window.vision.FilesetResolver.forVisionTasks(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+           "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm"
         );
 
         const criarLandmarker = (delegate) => window.vision.HandLandmarker.createFromOptions(filesetResolver, {
