@@ -206,27 +206,45 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         const filesetResolver = await window.vision.FilesetResolver.forVisionTasks(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm"
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm"
         );
 
-        // CPU only: o delegate GPU falha silenciosamente em vários celulares Android
-        // e devolve 0 mãos. IMAGE mode evita o problema do timestamp do VIDEO mode.
-        return await window.vision.HandLandmarker.createFromOptions(filesetResolver, {
+        const criarLandmarker = (delegate) => window.vision.HandLandmarker.createFromOptions(filesetResolver, {
             baseOptions: {
                 modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-                delegate: "CPU"
+                delegate
             },
 
-            runningMode: "IMAGE",
+            // LIVE_STREAM é o modo feito pra câmera ao vivo, com resultado assíncrono
+            runningMode: "LIVE_STREAM",
 
-            numHands: 1,
+            numHands: 2,
 
             minHandDetectionConfidence: 0.05,
 
             minHandPresenceConfidence: 0.05,
 
-            minTrackingConfidence: 0.05
+            minTrackingConfidence: 0.05,
+
+            resultListener: (results) => {
+                frameCount++;
+                processResults(results);
+            },
+
+            errorListener: (error) => {
+                handStatus.textContent = "Erro no MediaPipe: " + (error && error.message ? error.message : error);
+            }
         });
+
+        try {
+
+            return await criarLandmarker("GPU");
+
+        } catch (gpuError) {
+
+            return criarLandmarker("CPU");
+
+        }
 
     };
 
@@ -289,7 +307,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             handIndicator.className = "hand-dot";
 
-            handStatus.textContent = "Nenhuma mão detectada";
+            handStatus.textContent = "Nenhuma mão detectada (quadros: " + frameCount + ")";
 
             cursor.classList.remove("visible", "drawing", "navigate");
 
@@ -415,24 +433,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
         try {
 
-            if (video.readyState >= 2 && handLandmarker && video.videoWidth > 0) {
+            if (video.readyState >= 2 && handLandmarker && video.currentTime !== lastVideoTime) {
 
-                frameCount++;
+                lastVideoTime = video.currentTime;
 
-                probeContext.drawImage(video, 0, 0, probeCanvas.width, probeCanvas.height);
+                handLandmarker.detectAsync(video, performance.now());
 
-                const results = handLandmarker.detect(probeCanvas);
+            }
 
-                // debug: mostra que a detecção está rodando mesmo sem mão
-                if (!results.handLandmarks || results.handLandmarks.length === 0) {
+            // diagnóstico: mostra o tamanho real do vídeo que o modelo está vendo
+            if (frameCount === 0 && video.videoWidth > 0) {
 
-                    handStatus.textContent = "Nenhuma mão detectada (quadros: " + frameCount + ")";
+                handStatus.textContent = "Procurando mão… vídeo " + video.videoWidth + "x" + video.videoHeight;
 
-                } else {
+            } else if (frameCount > 0 && (!handLandmarker)) {
 
-                    processResults(results);
-
-                }
+                handStatus.textContent = "Nenhuma mão detectada (quadros: " + frameCount + ")";
 
             }
 
@@ -550,6 +566,42 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
     });
+
+
+    // Fallback: desenhar com o dedo/mouse direto na tela, caso a mão não seja detectada
+    let pointerDrawing = false;
+    const pointerPos = (event) => {
+        const rect = stage.getBoundingClientRect();
+        const touch = event.touches ? event.touches[0] : event;
+        return { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
+    };
+    stage.addEventListener("pointerdown", (event) => {
+        if (!running) return;
+        pointerDrawing = true;
+        previousPoint = pointerPos(event);
+        stage.setPointerCapture(event.pointerId);
+    });
+    stage.addEventListener("pointermove", (event) => {
+        if (!pointerDrawing || !running) return;
+        const point = pointerPos(event);
+        drawingContext.beginPath();
+        drawingContext.moveTo(previousPoint.x, previousPoint.y);
+        drawingContext.lineTo(point.x, point.y);
+        if (eraserEnabled) {
+            drawingContext.globalCompositeOperation = "destination-out";
+            drawingContext.strokeStyle = "rgba(0,0,0,1)";
+            drawingContext.lineWidth = 34;
+        } else {
+            drawingContext.globalCompositeOperation = "source-over";
+            drawingContext.strokeStyle = currentColor;
+            drawingContext.lineWidth = 8;
+        }
+        drawingContext.stroke();
+        previousPoint = point;
+    });
+    const endPointer = () => { pointerDrawing = false; previousPoint = null; };
+    stage.addEventListener("pointerup", endPointer);
+    stage.addEventListener("pointercancel", endPointer);
 
     stopButton.addEventListener("click", stopExperience);
 
