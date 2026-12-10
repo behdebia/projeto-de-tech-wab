@@ -1,4 +1,12 @@
-// AR Paint v2026120408 — mudanças vs v0406:
+// AR Paint v2026120410 — mudanças vs v0409:
+// A) LIVE_STREAM/detectAsync -> VIDEO/detectForVideo (síncrono, igual ao exemplo
+//    oficial do Google p/ vídeo). O detectAsync travava todo frame no celular dela
+//    ("Erro na detecção"), e o erro genérico escondia a mensagem real; agora o erro
+//    real aparece na tela e a detecção não depende de callback/fila assíncrona.
+// B) Foto de teste trocada: a foto antiga tinha DUAS mãos sobrepostas/cruzadas,
+//    um caso difícil p/ o detector — falso negativo. A nova é uma única palma
+//    aberta, fundo liso (Wikimedia "Palm, fingers.jpg", CORS *).
+// C) Timestamp monotônico garantido (nunca repete nem volta).
 // 1) Delegate padrão CPU (v0406 voltou a tentar GPU primeiro; GPU silencioso foi um
 //    dos suspeitos desde o início). Seletor na página permite trocar p/ GPU.
 // 2) Trava "inFlight": não chama detectAsync de novo antes do resultado anterior.
@@ -72,6 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let lastBrightness = -1;
     let detectInFlight = false;
     let lastDetectCallAt = 0;
+    let lastDetectTimestamp = 0;
     let lastProbeAt = 0;
     let photoTestRunning = false;
     const probeCanvas = document.createElement("canvas");
@@ -237,8 +246,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 delegate
             },
 
-            // LIVE_STREAM é o modo feito pra câmera ao vivo, com resultado assíncrono
-            runningMode: "LIVE_STREAM",
+            // VIDEO é o modo síncrono feito pra câmera ao vivo no exemplo oficial
+            // do Google (detectForVideo). LIVE_STREAM/detectAsync travava todo
+            // frame neste aparelho; VIDEO devolve o resultado direto, sem fila.
+            runningMode: "VIDEO",
 
             numHands: 2,
 
@@ -246,18 +257,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             minHandPresenceConfidence: 0.05,
 
-            minTrackingConfidence: 0.05,
-
-            resultListener: (results) => {
-                frameCount++;
-                detectInFlight = false;
-                if (results.handLandmarks && results.handLandmarks.length > 0) handsSeen++;
-                processResults(results);
-            },
-
-            errorListener: (error) => {
-                handStatus.textContent = "Erro no MediaPipe: " + (error && error.message ? error.message : error);
-            }
+            minTrackingConfidence: 0.05
         });
 
         // CPU primeiro: o delegate GPU já falhou silenciosamente neste aparelho
@@ -473,7 +473,7 @@ document.addEventListener("DOMContentLoaded", () => {
             + " | Luz: " + luz + " | Quadros: " + frameCount + " | Mãos vistas: " + handsSeen;
     };
 
-    // Teste com foto: mesmo modelo, modo IMAGE, numa foto de mão conhecida (Wikimedia, CORS liberado).
+    // Teste com foto: mesmo modelo, modo IMAGE, numa foto de UMA mão só, palma aberta, fundo liso (Wikimedia, CORS liberado).
     // Se detectar a mão na foto, o modelo funciona no aparelho e o problema é a câmera/luz.
     // Se NÃO detectar nem na foto, o problema é o modelo/WASM neste aparelho.
     const testWithPhoto = async () => {
@@ -501,7 +501,7 @@ document.addEventListener("DOMContentLoaded", () => {
             await new Promise((resolve, reject) => {
                 img.onload = resolve;
                 img.onerror = () => reject(new Error("Não consegui baixar a foto de teste"));
-                img.src = "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Open_Palm_of_the_Left_Hand%2C_Fingers.jpg/960px-Open_Palm_of_the_Left_Hand%2C_Fingers.jpg";
+                img.src = "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9d/Palm%2C_fingers.jpg/960px-Palm%2C_fingers.jpg";
             });
             const r = photoLandmarker.detect(img);
             const n = r.handLandmarks ? r.handLandmarks.length : 0;
@@ -535,24 +535,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
         try {
 
-            if (video.readyState >= 2 && handLandmarker && video.currentTime !== lastVideoTime && !detectInFlight) {
+            if (video.readyState >= 2 && handLandmarker && video.currentTime !== lastVideoTime) {
 
                 lastVideoTime = video.currentTime;
 
-                detectInFlight = true;
-                lastDetectCallAt = performance.now();
+                // timestamp monotônico: nunca repete nem volta (o MediaPipe exige isso)
+                let ts = performance.now();
+                if (ts <= lastDetectTimestamp) ts = lastDetectTimestamp + 1;
+                lastDetectTimestamp = ts;
 
                 try {
-                    handLandmarker.detectAsync(video, performance.now());
+                    const results = handLandmarker.detectForVideo(video, ts);
+                    frameCount++;
+                    if (results.handLandmarks && results.handLandmarks.length > 0) handsSeen++;
+                    processResults(results);
                 } catch (callError) {
-                    detectInFlight = false;
-                    handStatus.textContent = "Erro ao chamar detecção: " + (callError && callError.message ? callError.message : callError);
+                    // mostra o erro REAL, não um genérico — é ele que diz o que travou
+                    handStatus.textContent = "Erro na detecção: " + (callError && callError.message ? callError.message : callError);
                 }
 
             }
-
-            // watchdog: se o resultado não voltou em 2s, destrava p/ tentar de novo
-            if (detectInFlight && performance.now() - lastDetectCallAt > 2000) detectInFlight = false;
 
             if (frameCount === 0 && video.videoWidth > 0) {
 
