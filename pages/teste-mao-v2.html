@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teste de Mão v2 — ASTRID</title>
+<style>
+  body { font-family: sans-serif; background: #02070a; color: #fff; padding: 16px; }
+  video { width: 100%; max-width: 480px; background: #000; }
+  canvas.preview { width: 160px; height: 120px; background: #000; border: 1px solid #333; display: block; margin: 8px 0; }
+  #log { white-space: pre-wrap; background: #111; padding: 12px; border-radius: 8px; margin-top: 12px; font-size: 14px; }
+  button, select { padding: 12px 16px; font-size: 16px; margin: 8px 8px 8px 0; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/vision_bundle.js" crossorigin="anonymous"></script>
+<script>window.vision = window.Vision;</script>
+</head>
+<body>
+<h1>Teste de Mão v2</h1>
+<p>Backend A = MediaPipe Tasks Vision 1.3.0 (igual ao AR Paint). Backend B = MediaPipe Hands legado (alternativa).</p>
+<video id="webcam" autoplay playsinline muted></video>
+<div>
+  <label>Motor: <select id="delegate"><option value="CPU" selected>CPU</option><option value="GPU">GPU</option></select></label>
+</div>
+<div>
+  <button id="start">Iniciar câmera (Backend A)</button>
+  <button id="photo">Testar com foto de mão</button>
+  <button id="legacy">Testar Backend B (legado)</button>
+</div>
+<small>O que o modelo vê:</small>
+<canvas id="probe" class="preview" width="160" height="120"></canvas>
+<div id="log">Aguardando…</div>
+<script>
+const logEl = document.getElementById("log");
+const log = (m) => { logEl.textContent += "\n" + m; };
+const video = document.getElementById("webcam");
+const probe = document.getElementById("probe");
+const probeCtx = probe.getContext("2d");
+const snap = document.createElement("canvas"); snap.width = 640; snap.height = 480;
+const snapCtx = snap.getContext("2d", { willReadFrequently: true });
+const PHOTO = "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Open_Palm_of_the_Left_Hand%2C_Fingers.jpg/960px-Open_Palm_of_the_Left_Hand%2C_Fingers.jpg";
+let handLandmarker = null, lastVideoTime = -1, frames = 0, handsSeen = 0, lastProbeAt = 0, inFlight = false, lastCallAt = 0;
+
+function brightness() {
+  snapCtx.drawImage(video, 0, 0, 640, 480);
+  probeCtx.drawImage(snap, 0, 0, 160, 120);
+  const d = snapCtx.getImageData(0, 0, 640, 480).data;
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 256) { sum += d[i] + d[i+1] + d[i+2]; n++; }
+  return Math.round(sum / (n * 3));
+}
+
+async function makeLandmarker(mode) {
+  const vision = await window.vision.FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm");
+  const delegate = document.getElementById("delegate").value;
+  const opts = {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate
+    },
+    runningMode: mode,
+    numHands: 2,
+    minHandDetectionConfidence: 0.05,
+    minHandPresenceConfidence: 0.05,
+    minTrackingConfidence: 0.05
+  };
+  if (mode === "LIVE_STREAM") {
+    opts.resultListener = (r) => {
+      frames++; inFlight = false;
+      if (r.handLandmarks && r.handLandmarks.length > 0) {
+        handsSeen++;
+        if (handsSeen === 1) log("MÃO DETECTADA! " + r.handLandmarks[0].length + " pontos");
+      }
+    };
+    opts.errorListener = (e) => log("ERRO MediaPipe: " + (e && e.message ? e.message : e));
+  }
+  return window.vision.HandLandmarker.createFromOptions(vision, opts);
+}
+
+document.getElementById("start").addEventListener("click", async () => {
+  try {
+    log("Carregando modelo (motor " + document.getElementById("delegate").value + ")…");
+    handLandmarker = await makeLandmarker("LIVE_STREAM");
+    log("Modelo carregado OK");
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    log("Câmera ativa: " + video.videoWidth + "x" + video.videoHeight);
+    const loop = () => {
+      if (video.readyState >= 2 && video.currentTime !== lastVideoTime && !inFlight) {
+        lastVideoTime = video.currentTime; inFlight = true; lastCallAt = performance.now();
+        handLandmarker.detectAsync(video, performance.now());
+      }
+      if (inFlight && performance.now() - lastCallAt > 2000) inFlight = false;
+      if (performance.now() - lastProbeAt > 1000) {
+        lastProbeAt = performance.now();
+        const b = brightness();
+        log("luz: " + b + "/255" + (b < 25 ? " (ESCURO DEMAIS)" : b < 60 ? " (pouca luz)" : " (ok)") + " | quadros: " + frames + " | mãos: " + handsSeen);
+      }
+      requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (e) { log("ERRO: " + (e && e.message ? e.message : e)); }
+});
+
+document.getElementById("photo").addEventListener("click", async () => {
+  try {
+    log("Testando com foto de mão conhecida…");
+    const lm = await makeLandmarker("IMAGE");
+    const img = new Image(); img.crossOrigin = "anonymous";
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("foto não baixou")); img.src = PHOTO; });
+    const r = lm.detect(img);
+    const n = r.handLandmarks ? r.handLandmarks.length : 0;
+    log(n > 0 ? "FOTO: MÃO DETECTADA (" + n + " mão(s)) — modelo funciona; problema é câmera/luz"
+              : "FOTO: nenhuma mão — modelo não funciona neste aparelho/navegador");
+    lm.close();
+  } catch (e) { log("ERRO foto: " + (e && e.message ? e.message : e)); }
+});
+
+document.getElementById("legacy").addEventListener("click", async () => {
+  try {
+    log("Carregando Backend B (MediaPipe Hands legado)…");
+    await new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js";
+      s.onload = res; s.onerror = () => rej(new Error("hands.js não carregou"));
+      document.head.appendChild(s);
+    });
+    if (video.readyState < 2) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      video.srcObject = stream; await video.play();
+      log("Câmera ativa: " + video.videoWidth + "x" + video.videoHeight);
+    }
+    let legacyFrames = 0, legacyHands = 0;
+    const hands = new window.Hands({ locateFile: (f) => "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/" + f });
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    hands.onResults((r) => {
+      legacyFrames++;
+      const n = r.multiHandLandmarks ? r.multiHandLandmarks.length : 0;
+      if (n > 0) { legacyHands++; if (legacyHands === 1) log("BACKEND B: MÃO DETECTADA! " + r.multiHandLandmarks[0].length + " pontos"); }
+      if (legacyFrames % 60 === 0) log("Backend B — quadros: " + legacyFrames + " | mãos: " + legacyHands);
+    });
+    log("Backend B rodando — mostre a mão");
+    const loop = async () => { snapCtx.drawImage(video, 0, 0, 640, 480); await hands.send({ image: snap }); requestAnimationFrame(loop); };
+    loop();
+  } catch (e) { log("ERRO Backend B: " + (e && e.message ? e.message : e)); }
+});
+</script>
+</body>
+</html>

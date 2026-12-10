@@ -9,6 +9,14 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;700&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="air-paint.css?v=20261127">
+    <style>
+        /* v0407: sem touch-action:none o Chrome mobile rouba o arrastar p/ rolar a página */
+        #paint-stage, #drawing-canvas, #landmarks-canvas { touch-action: none; }
+        .diag-panel { margin-top: 12px; padding: 10px; border: 1px solid var(--border, #244); border-radius: 8px; font-size: 13px; }
+        .diag-panel canvas { width: 160px; height: 120px; background: #000; display: block; margin: 6px 0; border: 1px solid #333; }
+        .diag-panel p { margin: 4px 0; }
+        .diag-panel small { color: var(--muted, #9aa); }
+    </style>
 </head>
 <body>
     <div class="scanlines" aria-hidden="true"></div>
@@ -33,6 +41,12 @@
                 <p>A câmera é processada neste navegador e não é enviada para um servidor.</p>
                 <button id="start-camera" class="primary-button" type="button">Iniciar câmera</button>
                 <button id="stop-camera" class="secondary-button" type="button" disabled>Encerrar experiência</button>
+                <p style="margin-top:10px"><label for="delegate-select">Motor: </label>
+                <select id="delegate-select">
+                    <option value="CPU" selected>CPU (recomendado)</option>
+                    <option value="GPU">GPU</option>
+                </select></p>
+                <button id="test-photo" class="secondary-button" type="button">Testar com foto de mão</button>
             </div>
         </section>
 
@@ -61,6 +75,13 @@
                 <div class="camera-status">
                     <small>STATUS DA CÂMERA</small>
                     <strong id="camera-status-text">Não iniciada</strong>
+                </div>
+
+                <div class="diag-panel" aria-label="Diagnóstico">
+                    <small>O QUE O MODELO VÊ</small>
+                    <canvas id="probe-preview" width="160" height="120"></canvas>
+                    <p id="diag-text">Diagnóstico aparece após iniciar a câmera.</p>
+                    <small>Se a miniatura estiver preta ou o brilho abaixo de 25, falta luz na mão.</small>
                 </div>
             </aside>
 
@@ -91,6 +112,6 @@
     </footer>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/vision_bundle.js" crossorigin="anonymous"></script>
     <script>window.vision = window.Vision;</script>
-    <script src="air-paint.js?v=2026120407" defer></script>
+    <script src="air-paint.js?v=2026120408" defer></script>
 </body>
 </html>

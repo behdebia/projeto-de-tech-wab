@@ -1,3 +1,14 @@
+// AR Paint v2026120408 — mudanças vs v0406:
+// 1) Delegate padrão CPU (v0406 voltou a tentar GPU primeiro; GPU silencioso foi um
+//    dos suspeitos desde o início). Seletor na página permite trocar p/ GPU.
+// 2) Trava "inFlight": não chama detectAsync de novo antes do resultado anterior.
+// 3) Diagnóstico do que o modelo vê: mini-preview do frame + brilho médio (0-255).
+//    Brilho < 25 = frame praticamente preto/escuro demais p/ o modelo.
+// 4) Botão "Testar com foto": roda o mesmo modelo (modo IMAGE) numa foto de mão
+//    conhecida — prova se o modelo funciona no aparelho, isolando a câmera.
+// 5) Desenho com o dedo corrigido: touch-action:none (sem isso o Chrome mobile
+//    rouba o gesto p/ rolar a página), preventDefault, listeners também no canvas
+//    de desenho (ele fica por cima do stage) e funciona mesmo sem a câmera ligada.
 document.addEventListener("DOMContentLoaded", () => {
 
     const video = document.getElementById("camera-video");
@@ -30,6 +41,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const colorButtons = document.querySelectorAll(".color-tool");
 
+    const delegateSelect = document.getElementById("delegate-select");
+    const probePreview = document.getElementById("probe-preview");
+    const diagText = document.getElementById("diag-text");
+    const testPhotoButton = document.getElementById("test-photo");
+
     const drawingContext = drawingCanvas.getContext("2d");
 
     const landmarksContext = landmarksCanvas.getContext("2d");
@@ -52,7 +68,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let lastVideoTime = -1;
     let frameCount = 0;
+    let handsSeen = 0;
+    let lastBrightness = -1;
     let detectInFlight = false;
+    let lastDetectCallAt = 0;
+    let lastProbeAt = 0;
+    let photoTestRunning = false;
     const probeCanvas = document.createElement("canvas");
     probeCanvas.width = 640;
     probeCanvas.height = 480;
@@ -228,25 +249,25 @@ document.addEventListener("DOMContentLoaded", () => {
             minTrackingConfidence: 0.05,
 
             resultListener: (results) => {
-                detectInFlight = false;
                 frameCount++;
+                detectInFlight = false;
+                if (results.handLandmarks && results.handLandmarks.length > 0) handsSeen++;
                 processResults(results);
             },
 
             errorListener: (error) => {
-                detectInFlight = false;
                 handStatus.textContent = "Erro no MediaPipe: " + (error && error.message ? error.message : error);
             }
         });
 
+        // CPU primeiro: o delegate GPU já falhou silenciosamente neste aparelho
+        // em versões anteriores (cria o landmarker mas devolve 0 mãos, sem erro).
+        const first = delegateSelect ? delegateSelect.value : "CPU";
+        const second = first === "CPU" ? "GPU" : "CPU";
         try {
-
-            return await criarLandmarker("GPU");
-
-        } catch (gpuError) {
-
-            return criarLandmarker("CPU");
-
+            return await criarLandmarker(first);
+        } catch (firstError) {
+            return criarLandmarker(second);
         }
 
     };
@@ -430,30 +451,98 @@ document.addEventListener("DOMContentLoaded", () => {
 
     };
 
+    const updateProbePreview = () => {
+        if (!probePreview || video.readyState < 2 || video.videoWidth === 0) return;
+        try {
+            probeContext.drawImage(video, 0, 0, probeCanvas.width, probeCanvas.height);
+            const previewCtx = probePreview.getContext("2d");
+            previewCtx.drawImage(probeCanvas, 0, 0, probePreview.width, probePreview.height);
+            // brilho médio: amostra 1 em cada 64 pixels (rápido o bastante no celular)
+            const data = probeContext.getImageData(0, 0, probeCanvas.width, probeCanvas.height).data;
+            let sum = 0, n = 0;
+            for (let i = 0; i < data.length; i += 256) { sum += data[i] + data[i + 1] + data[i + 2]; n++; }
+            lastBrightness = Math.round(sum / (n * 3));
+        } catch (e) { /* preview é diagnóstico; nunca pode quebrar o desenho */ }
+    };
+
+    const updateDiag = () => {
+        if (!diagText) return;
+        const delegate = delegateSelect ? delegateSelect.value : "CPU";
+        const luz = lastBrightness < 0 ? "—" : lastBrightness + "/255" + (lastBrightness < 25 ? " (ESCURO DEMAIS)" : lastBrightness < 60 ? " (pouca luz)" : " (ok)");
+        diagText.textContent = "Motor: " + delegate + " | Vídeo: " + video.videoWidth + "x" + video.videoHeight
+            + " | Luz: " + luz + " | Quadros: " + frameCount + " | Mãos vistas: " + handsSeen;
+    };
+
+    // Teste com foto: mesmo modelo, modo IMAGE, numa foto de mão conhecida (Wikimedia, CORS liberado).
+    // Se detectar a mão na foto, o modelo funciona no aparelho e o problema é a câmera/luz.
+    // Se NÃO detectar nem na foto, o problema é o modelo/WASM neste aparelho.
+    const testWithPhoto = async () => {
+        if (photoTestRunning) return;
+        photoTestRunning = true;
+        if (testPhotoButton) testPhotoButton.disabled = true;
+        handStatus.textContent = "Testando com foto…";
+        try {
+            if (!window.vision) throw new Error("MediaPipe não carregado");
+            const fileset = await window.vision.FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm");
+            const photoLandmarker = await window.vision.HandLandmarker.createFromOptions(fileset, {
+                baseOptions: {
+                    modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                    delegate: "CPU"
+                },
+                runningMode: "IMAGE",
+                numHands: 2,
+                minHandDetectionConfidence: 0.05,
+                minHandPresenceConfidence: 0.05,
+                minTrackingConfidence: 0.05
+            });
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            await new Promise((resolve, reject) => {
+                img.onload = resolve;
+                img.onerror = () => reject(new Error("Não consegui baixar a foto de teste"));
+                img.src = "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Open_Palm_of_the_Left_Hand%2C_Fingers.jpg/960px-Open_Palm_of_the_Left_Hand%2C_Fingers.jpg";
+            });
+            const r = photoLandmarker.detect(img);
+            const n = r.handLandmarks ? r.handLandmarks.length : 0;
+            handStatus.textContent = n > 0
+                ? "FOTO: mão detectada (" + n + " mão(s), " + r.handLandmarks[0].length + " pontos) — o modelo funciona; o problema é a câmera/luz"
+                : "FOTO: nenhuma mão na foto — o modelo não funciona neste aparelho/navegador";
+            if (diagText) diagText.textContent += " | Foto: " + (n > 0 ? "mão OK" : "sem mão");
+            photoLandmarker.close();
+        } catch (e) {
+            handStatus.textContent = "Teste da foto falhou: " + (e && e.message ? e.message : e);
+        }
+        photoTestRunning = false;
+        if (testPhotoButton) testPhotoButton.disabled = false;
+    };
+
     const detectFrame = () => {
 
         if (!running) return;
 
         try {
 
-            if (video.readyState >= 2 && handLandmarker && !detectInFlight && video.currentTime !== lastVideoTime) {
+            if (video.readyState >= 2 && handLandmarker && video.currentTime !== lastVideoTime && !detectInFlight) {
 
                 lastVideoTime = video.currentTime;
 
                 detectInFlight = true;
+                lastDetectCallAt = performance.now();
 
                 handLandmarker.detectAsync(video, performance.now());
 
             }
 
-            // diagnóstico: mostra o tamanho real do vídeo que o modelo está vendo
+            // watchdog: se o resultado não voltou em 2s, destrava p/ tentar de novo
+            if (detectInFlight && performance.now() - lastDetectCallAt > 2000) detectInFlight = false;
+
+            // no máximo 2x por segundo: atualiza o preview do que o modelo vê + brilho
+            if (performance.now() - lastProbeAt > 500) { lastProbeAt = performance.now(); updateProbePreview(); updateDiag(); }
+
             if (frameCount === 0 && video.videoWidth > 0) {
 
                 handStatus.textContent = "Procurando mão… vídeo " + video.videoWidth + "x" + video.videoHeight;
-
-            } else if (frameCount > 0 && (!handLandmarker)) {
-
-                handStatus.textContent = "Nenhuma mão detectada (quadros: " + frameCount + ")";
 
             }
 
@@ -461,7 +550,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             detectInFlight = false;
 
-            handStatus.textContent = "Erro na detecção: " + (detectError && detectError.message ? detectError.message : detectError);
+            handStatus.textContent = "Erro na detecção — tentando de novo";
 
         }
 
@@ -575,25 +664,23 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
 
-    // Fallback: desenhar com o dedo/mouse direto na tela, caso a mão não seja detectada
+    // Fallback: desenhar com o dedo/mouse direto na tela.
+    // CORREÇÃO v0408: sem `touch-action: none` o Chrome mobile interpreta o arrastar
+    // como rolagem da página e cancela o gesto — por isso o desenho com o dedo não
+    // funcionava. Também não exige mais a câmera ligada: o desenho funciona sempre.
+    [stage, drawingCanvas, landmarksCanvas].forEach((el) => {
+        if (el) el.style.touchAction = "none";
+    });
     let pointerDrawing = false;
     const pointerPos = (event) => {
         const rect = stage.getBoundingClientRect();
-        const touch = event.touches ? event.touches[0] : event;
+        const touch = event.touches && event.touches[0] ? event.touches[0] : event;
         return { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
     };
-    stage.addEventListener("pointerdown", (event) => {
-        if (!running) return;
-        pointerDrawing = true;
-        previousPoint = pointerPos(event);
-        stage.setPointerCapture(event.pointerId);
-    });
-    stage.addEventListener("pointermove", (event) => {
-        if (!pointerDrawing || !running) return;
-        const point = pointerPos(event);
+    const drawSegment = (from, to) => {
         drawingContext.beginPath();
-        drawingContext.moveTo(previousPoint.x, previousPoint.y);
-        drawingContext.lineTo(point.x, point.y);
+        drawingContext.moveTo(from.x, from.y);
+        drawingContext.lineTo(to.x, to.y);
         if (eraserEnabled) {
             drawingContext.globalCompositeOperation = "destination-out";
             drawingContext.strokeStyle = "rgba(0,0,0,1)";
@@ -604,11 +691,34 @@ document.addEventListener("DOMContentLoaded", () => {
             drawingContext.lineWidth = 8;
         }
         drawingContext.stroke();
+    };
+    const onPointerDown = (event) => {
+        if (event.cancelable) event.preventDefault();
+        pointerDrawing = true;
+        previousPoint = pointerPos(event);
+        try { event.target.setPointerCapture(event.pointerId); } catch (e) { /* sem captura */ }
+    };
+    const onPointerMove = (event) => {
+        if (!pointerDrawing) return;
+        if (event.cancelable) event.preventDefault();
+        const point = pointerPos(event);
+        if (previousPoint) drawSegment(previousPoint, point);
         previousPoint = point;
-    });
+    };
     const endPointer = () => { pointerDrawing = false; previousPoint = null; };
-    stage.addEventListener("pointerup", endPointer);
-    stage.addEventListener("pointercancel", endPointer);
+    // listeners no stage E no canvas de desenho (ele fica por cima e recebe o toque)
+    [stage, drawingCanvas].forEach((el) => {
+        el.addEventListener("pointerdown", onPointerDown);
+        el.addEventListener("pointermove", onPointerMove);
+        el.addEventListener("pointerup", endPointer);
+        el.addEventListener("pointercancel", endPointer);
+    });
+    // backup p/ navegadores com PointerEvent fraco: eventos de toque puros
+    stage.addEventListener("touchstart", (event) => { if (event.cancelable) event.preventDefault(); onPointerDown(event); }, { passive: false });
+    stage.addEventListener("touchmove", (event) => { if (event.cancelable) event.preventDefault(); onPointerMove(event); }, { passive: false });
+    stage.addEventListener("touchend", endPointer);
+
+    if (testPhotoButton) testPhotoButton.addEventListener("click", testWithPhoto);
 
     stopButton.addEventListener("click", stopExperience);
 
