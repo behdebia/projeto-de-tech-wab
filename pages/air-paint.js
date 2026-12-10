@@ -261,7 +261,9 @@ document.addEventListener("DOMContentLoaded", () => {
             landmarksContext.fill();
         });
 
-        const drawing = pinching || (indexRaised && !middleRaised);
+        // Desenhar: pinça OU indicador levantado (o médio levantado junto NÃO bloqueia mais —
+        // com a palma aberta todos os dedos sobem e o gesto caía em "navegar" em vez de desenhar).
+        const drawing = pinching || indexRaised;
 
         if (drawing) {
             handIndicator.className = "hand-dot drawing";
@@ -285,7 +287,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 drawingContext.stroke();
             }
             previousPoint = { ...smoothPoint };
-        } else if (indexRaised && middleRaised) {
+        } else if (!indexRaised && middleRaised) {
             previousPoint = null;
             handIndicator.className = "hand-dot detected";
             handStatus.textContent = "Navegando — sem desenhar";
