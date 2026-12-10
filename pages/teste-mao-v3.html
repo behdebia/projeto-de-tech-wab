@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teste da mão v3 — TensorFlow.js HandPose | ASTRID</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; }
+  video { width: 100%; max-width: 640px; background: #000; display: block; }
+  canvas#probe { width: 160px; height: 120px; background: #000; border: 1px solid #555; display: block; margin: 8px 0; }
+  button, select { font-size: 16px; padding: 10px 14px; margin: 6px 6px 6px 0; }
+  #log { white-space: pre-wrap; background: #000; border: 1px solid #444; padding: 10px; font-size: 13px; min-height: 180px; margin-top: 10px; }
+  #status { font-size: 20px; font-weight: bold; margin: 8px 0; }
+  .ok { color: #4f4; } .bad { color: #f66; }
+</style>
+</head>
+<body>
+<h1>Teste da mão v3 — TensorFlow.js HandPose (sem MediaPipe)</h1>
+<p>Motor novo: TF.js + hand-pose-detection, runtime <b>tfjs</b> (não usa o tasks-vision).
+Motor B (legado): @tensorflow-models/handpose 0.0.7.</p>
+
+<label>Motor:
+<select id="engine-select">
+  <option value="hpd" selected>A — hand-pose-detection (tfjs, lite)</option>
+  <option value="legacy">B — handpose legado 0.0.7</option>
+</select></label>
+<label>Backend TF.js:
+<select id="backend-select">
+  <option value="webgl" selected>webgl</option>
+  <option value="cpu">cpu</option>
+</select></label>
+<br>
+<button id="start-btn" type="button">Iniciar câmera e carregar modelo</button>
+<button id="photo-btn" type="button" disabled>Testar com foto de mão</button>
+<button id="stop-btn" type="button" disabled>Parar</button>
+
+<div id="status">Aguardando início</div>
+<video id="video" muted playsinline></video>
+<small>O QUE O MODELO VÊ</small>
+<canvas id="probe" width="160" height="120"></canvas>
+<div id="log">Log aparece aqui.</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/hand-pose-detection@2.0.1/dist/hand-pose-detection.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/handpose@0.0.7/dist/handpose.min.js"></script>
+<script>
+(function () {
+  const PHOTO_URL = "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9d/Palm%2C_fingers.jpg/960px-Palm%2C_fingers.jpg";
+  const video = document.getElementById("video");
+  const logEl = document.getElementById("log");
+  const statusEl = document.getElementById("status");
+  const probe = document.getElementById("probe");
+  const probeCtx = probe.getContext("2d");
+  const engineSelect = document.getElementById("engine-select");
+  const backendSelect = document.getElementById("backend-select");
+  const startBtn = document.getElementById("start-btn");
+  const photoBtn = document.getElementById("photo-btn");
+  const stopBtn = document.getElementById("stop-btn");
+
+  let detector = null;      // hand-pose-detection
+  let legacyModel = null;   // handpose 0.0.7
+  let engine = "hpd";
+  let stream = null;
+  let running = false;
+  let frameCount = 0, handsSeen = 0, lastFpsAt = 0, lastFpsFrames = 0, fps = 0;
+  let lastBrightness = -1;
+  const probeCanvas = document.createElement("canvas");
+  probeCanvas.width = 320; probeCanvas.height = 240;
+  const probeCtxFull = probeCanvas.getContext("2d", { willReadFrequently: true });
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString("pt-BR");
+    logEl.textContent = "[" + t + "] " + msg + "\n" + logEl.textContent;
+  }
+  function setStatus(msg, ok) {
+    statusEl.textContent = msg;
+    statusEl.className = ok === true ? "ok" : ok === false ? "bad" : "";
+  }
+
+  function refreshProbe() {
+    if (video.readyState < 2 || video.videoWidth === 0) return;
+    try {
+      probeCtxFull.drawImage(video, 0, 0, probeCanvas.width, probeCanvas.height);
+      probeCtx.drawImage(probeCanvas, 0, 0, probe.width, probe.height);
+      const data = probeCtxFull.getImageData(0, 0, probeCanvas.width, probeCanvas.height).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < data.length; i += 256) { sum += data[i] + data[i + 1] + data[i + 2]; n++; }
+      lastBrightness = Math.round(sum / (n * 3));
+    } catch (e) { /* diagnóstico nunca quebra o teste */ }
+  }
+
+  // Normaliza os dois motores para o mesmo formato:
+  // retorna [{ keypoints: [{x, y}] em pixels da imagem, handedness }]
+  async function detectOn(input) {
+    if (engine === "hpd") {
+      const hands = await detector.estimateHands(input);
+      return hands.map((h) => ({ keypoints: h.keypoints, handedness: h.handedness }));
+    }
+    const preds = await legacyModel.estimateHands(input);
+    return preds.map((p) => ({
+      keypoints: p.landmarks.map((lm) => ({ x: lm[0], y: lm[1] })),
+      handedness: p.handInViewConfidence
+    }));
+  }
+
+  async function loadModel() {
+    const backend = backendSelect.value;
+    setStatus("Carregando TF.js (" + backend + ")…");
+    log("tfjs carregado? " + (typeof tf !== "undefined") + " | versão: " + (typeof tf !== "undefined" ? tf.version.tfjs : "—"));
+    try {
+      await tf.setBackend(backend);
+      await tf.ready();
+    } catch (e) {
+      log("ERRO ao ativar backend " + backend + ": " + e.message + " — tentando cpu");
+      await tf.setBackend("cpu");
+      await tf.ready();
+    }
+    log("Backend ativo: " + tf.getBackend());
+
+    if (engine === "hpd") {
+      if (typeof handPoseDetection === "undefined") throw new Error("hand-pose-detection não carregou do CDN");
+      setStatus("Baixando modelo HandPose (tfjs, lite)…");
+      log("Criando detector: model=MediaPipeHands, runtime=tfjs, modelType=lite, maxHands=2");
+      detector = await handPoseDetection.createDetector(
+        handPoseDetection.SupportedModels.MediaPipeHands,
+        { runtime: "tfjs", modelType: "lite", maxHands: 2 }
+      );
+      log("Detector criado OK (runtime tfjs — sem tasks-vision/MediaPipe WASM)");
+    } else {
+      if (typeof handpose === "undefined") throw new Error("handpose 0.0.7 não carregou do CDN");
+      setStatus("Baixando modelo handpose legado…");
+      legacyModel = await handpose.load();
+      log("Modelo legado carregado OK");
+    }
+    setStatus("Modelo carregado — mostre a palma da mão", true);
+    log("Modelo pronto. Motor: " + engine + " | backend: " + tf.getBackend());
+  }
+
+  async function loop() {
+    if (!running) return;
+    refreshProbe();
+    try {
+      const hands = await detectOn(video);
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsAt >= 1000) { fps = Math.round((frameCount - lastFpsFrames) / ((now - lastFpsAt) / 1000)); lastFpsAt = now; lastFpsFrames = frameCount; }
+      if (hands.length > 0) {
+        handsSeen++;
+        const kp = hands[0].keypoints;
+        setStatus("MÃO DETECTADA (" + hands.length + ") — ponta do indicador: " +
+          Math.round(kp[8].x) + "," + Math.round(kp[8].y), true);
+      } else {
+        setStatus("Nenhuma mão detectada (quadros: " + frameCount + ")");
+      }
+    } catch (e) {
+      setStatus("Erro na detecção: " + (e && e.message ? e.message : e), false);
+      log("ERRO detectOn: " + (e && e.stack ? e.stack : e));
+    }
+    // atualiza o log de números a cada ~2s
+    if (frameCount % 60 === 0) {
+      log("quadros=" + frameCount + " | mãos vistas=" + handsSeen + " | fps≈" + fps +
+        " | backend=" + tf.getBackend() + " | luz=" + lastBrightness + "/255");
+    }
+    requestAnimationFrame(loop);
+  }
+
+  startBtn.addEventListener("click", async () => {
+    engine = engineSelect.value;
+    startBtn.disabled = true;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Navegador sem acesso à câmera");
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      log("Câmera ativa: " + video.videoWidth + "x" + video.videoHeight);
+      await loadModel();
+      running = true;
+      lastFpsAt = performance.now();
+      photoBtn.disabled = false;
+      stopBtn.disabled = false;
+      loop();
+    } catch (e) {
+      setStatus("Falhou: " + (e && e.message ? e.message : e), false);
+      log("ERRO start: " + (e && e.stack ? e.stack : e));
+      startBtn.disabled = false;
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    }
+  });
+
+  photoBtn.addEventListener("click", async () => {
+    photoBtn.disabled = true;
+    setStatus("Testando com foto…");
+    try {
+      if (!detector && !legacyModel) await loadModel();
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error("Não consegui baixar a foto de teste"));
+        img.src = PHOTO_URL;
+      });
+      log("Foto carregada: " + img.naturalWidth + "x" + img.naturalHeight);
+      const hands = await detectOn(img);
+      if (hands.length > 0) {
+        setStatus("FOTO: mão detectada (" + hands.length + " mão(s), " +
+          hands[0].keypoints.length + " pontos) — o motor funciona neste aparelho!", true);
+        log("FOTO: " + hands.length + " mão(s) detectada(s).");
+      } else {
+        setStatus("FOTO: nenhuma mão na foto — este motor também não funciona neste aparelho", false);
+        log("FOTO: 0 mãos.");
+      }
+    } catch (e) {
+      setStatus("Teste da foto falhou: " + (e && e.message ? e.message : e), false);
+      log("ERRO foto: " + (e && e.stack ? e.stack : e));
+    }
+    photoBtn.disabled = false;
+  });
+
+  stopBtn.addEventListener("click", () => {
+    running = false;
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    video.srcObject = null;
+    startBtn.disabled = false;
+    photoBtn.disabled = true;
+    stopBtn.disabled = true;
+    setStatus("Parado. Quadros: " + frameCount + " | Mãos vistas: " + handsSeen);
+    log("Parado. quadros=" + frameCount + " mãos=" + handsSeen);
+  });
+
+  log("Página carregada. tfjs: " + (typeof tf !== "undefined") +
+    " | hand-pose-detection: " + (typeof handPoseDetection !== "undefined") +
+    " | handpose legado: " + (typeof handpose !== "undefined"));
+})();
+</script>
+</body>
+</html>
