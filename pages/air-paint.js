@@ -517,9 +517,21 @@ document.addEventListener("DOMContentLoaded", () => {
         if (testPhotoButton) testPhotoButton.disabled = false;
     };
 
+    // v0409: preview + diagnóstico rodam ANTES da detecção e num intervalo próprio,
+    // então um erro no detectAsync nunca mais deixa a miniatura preta nem o
+    // diagnóstico travado no texto inicial.
+    const refreshProbe = () => {
+        if (!running) return;
+        try { updateProbePreview(); updateDiag(); } catch (e) { /* diagnóstico nunca quebra o resto */ }
+    };
+    setInterval(refreshProbe, 500);
+
     const detectFrame = () => {
 
         if (!running) return;
+
+        // preview + brilho primeiro, sempre — mesmo que a detecção falhe
+        refreshProbe();
 
         try {
 
@@ -530,15 +542,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 detectInFlight = true;
                 lastDetectCallAt = performance.now();
 
-                handLandmarker.detectAsync(video, performance.now());
+                try {
+                    handLandmarker.detectAsync(video, performance.now());
+                } catch (callError) {
+                    detectInFlight = false;
+                    handStatus.textContent = "Erro ao chamar detecção: " + (callError && callError.message ? callError.message : callError);
+                }
 
             }
 
             // watchdog: se o resultado não voltou em 2s, destrava p/ tentar de novo
             if (detectInFlight && performance.now() - lastDetectCallAt > 2000) detectInFlight = false;
-
-            // no máximo 2x por segundo: atualiza o preview do que o modelo vê + brilho
-            if (performance.now() - lastProbeAt > 500) { lastProbeAt = performance.now(); updateProbePreview(); updateDiag(); }
 
             if (frameCount === 0 && video.videoWidth > 0) {
 
@@ -550,7 +564,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             detectInFlight = false;
 
-            handStatus.textContent = "Erro na detecção — tentando de novo";
+            handStatus.textContent = "Erro na detecção: " + (detectError && detectError.message ? detectError.message : detectError);
 
         }
 
@@ -665,7 +679,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
     // Fallback: desenhar com o dedo/mouse direto na tela.
-    // CORREÇÃO v0408: sem `touch-action: none` o Chrome mobile interpreta o arrastar
+    // CORREÇÃO v0409: sem `touch-action: none` o Chrome mobile interpreta o arrastar
     // como rolagem da página e cancela o gesto — por isso o desenho com o dedo não
     // funcionava. Também não exige mais a câmera ligada: o desenho funciona sempre.
     [stage, drawingCanvas, landmarksCanvas].forEach((el) => {
