@@ -52,6 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let lastVideoTime = -1;
     let frameCount = 0;
+    let detectInFlight = false;
     const probeCanvas = document.createElement("canvas");
     probeCanvas.width = 640;
     probeCanvas.height = 480;
@@ -227,11 +228,13 @@ document.addEventListener("DOMContentLoaded", () => {
             minTrackingConfidence: 0.05,
 
             resultListener: (results) => {
+                detectInFlight = false;
                 frameCount++;
                 processResults(results);
             },
 
             errorListener: (error) => {
+                detectInFlight = false;
                 handStatus.textContent = "Erro no MediaPipe: " + (error && error.message ? error.message : error);
             }
         });
@@ -433,9 +436,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
         try {
 
-            if (video.readyState >= 2 && handLandmarker && video.currentTime !== lastVideoTime) {
+            if (video.readyState >= 2 && handLandmarker && !detectInFlight && video.currentTime !== lastVideoTime) {
 
                 lastVideoTime = video.currentTime;
+
+                detectInFlight = true;
 
                 handLandmarker.detectAsync(video, performance.now());
 
@@ -454,7 +459,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
         } catch (detectError) {
 
-            handStatus.textContent = "Erro na detecção — tentando de novo";
+            detectInFlight = false;
+
+            handStatus.textContent = "Erro na detecção: " + (detectError && detectError.message ? detectError.message : detectError);
 
         }
 
