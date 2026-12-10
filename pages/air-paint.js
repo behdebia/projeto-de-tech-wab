@@ -52,6 +52,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let lastVideoTime = -1;
     let frameCount = 0;
+    const probeCanvas = document.createElement("canvas");
+    probeCanvas.width = 640;
+    probeCanvas.height = 480;
+    const probeContext = probeCanvas.getContext("2d", { willReadFrequently: true });
 
     const resizeCanvas = () => {
 
@@ -217,9 +221,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
             numHands: 1,
 
-            minHandDetectionConfidence: 0.1,
+            minHandDetectionConfidence: 0.05,
 
-            minTrackingConfidence: 0.1
+            minHandPresenceConfidence: 0.05,
+
+            minTrackingConfidence: 0.05
         });
 
     };
@@ -409,11 +415,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
         try {
 
-            if (video.readyState >= 2 && handLandmarker) {
+            if (video.readyState >= 2 && handLandmarker && video.videoWidth > 0) {
 
                 frameCount++;
 
-                const results = handLandmarker.detect(video);
+                probeContext.drawImage(video, 0, 0, probeCanvas.width, probeCanvas.height);
+
+                const results = handLandmarker.detect(probeCanvas);
 
                 // debug: mostra que a detecção está rodando mesmo sem mão
                 if (!results.handLandmarks || results.handLandmarks.length === 0) {
